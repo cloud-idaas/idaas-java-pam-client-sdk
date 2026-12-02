@@ -14,6 +14,7 @@
 ## Requirements
 
 - JDK 1.8 or above
+- `idaas-java-core-sdk` 0.0.9-beta or later
 - Maven
 
 ## Installation
@@ -24,15 +25,34 @@ Add the following dependency to your `pom.xml`:
 <dependency>
     <groupId>com.cloud-idaas</groupId>
     <artifactId>idaas-java-pam-client</artifactId>
-    <version>0.0.3-beta</version>
+    <version>0.0.5-beta</version>
 </dependency>
 ```
 [Latest Version](https://mvnrepository.com/artifact/com.cloud-idaas/idaas-java-pam-client)
 
 ## Quick Start
 
+To obtain temporary Alibaba Cloud, AWS or Tencent Cloud role credentials, call
+`pam.obtainCloudAccountRoleAccessCredential(roleExternalId, durationSeconds)` on an initialized
+`IDaaSPamClient`. Pass `null` for the service's default session duration. Read the matching vendor
+field from `getCloudAccountRoleAccessCredential()` on the response.
+
 > **Important**: Before using this SDK, you need to complete the initialization configuration of idaas-java-core-sdk.    
 > For details, please refer to: https://github.com/cloud-idaas/idaas-java-core-sdk/blob/main/README.md
+
+### PAM outbound HTTP configuration
+
+Core's injected HTTP client and trust manager apply to Bearer token retrieval. PAM sends Developer API requests through Alibaba Cloud Tea. When Core uses an injected HTTP client, a custom trust manager, or an explicit test TLS override, the default PAM constructor returns `PamTransportConfigurationRequired` before reading a credential. Use `withOpenApiConfig` to keep these settings on the Core token path and select the official network configuration for PAM. With ordinary Core transport, the default PAM constructors inherit the configured Core connect and read timeouts in milliseconds at construction. To configure the official client's timeouts, proxy, or UA suffix independently, pass its configuration explicitly.
+
+```java
+com.aliyun.teaopenapi.models.Config options = new com.aliyun.teaopenapi.models.Config()
+        .setEndpoint("your-developer-api-host").setConnectTimeout(3000).setReadTimeout(8000);
+IDaaSPamClient pam = IDaaSPamClient.withOpenApiConfig(options, instanceId, credentialProvider);
+```
+
+The PAM Developer API requires HTTPS. Explicitly selecting any other protocol raises a configuration error before credential lookup.
+
+PAM HTTPS uses the JVM trust store and verifies hostnames. For enterprise CA certificates set `-Djavax.net.ssl.trustStore=/path/to/truststore` at JVM startup. Tea 1.4.3 shares connections across the process without including CA or client certificate/key settings in its pool key. PAM rejects per-client `ca`, `cert` and `key` in this entry point. Use separate JVMs for distinct trust domains.
 
 ### 1. Configuration File
 
@@ -101,6 +121,8 @@ Response:
 | **Parameter** | **Type** | **Always Returned** | **Description**                   |
 | --- | --- | --- |------------------|
 | apiKey | String | Yes | The content of the API Key.<br>*   Note: Contains sensitive information. |
+
+For a successful response containing OAuth client credentials or an explicitly null API key container, getApiKey returns null. A missing or malformed credential envelope, an unrecognized content structure, or a blank or non-string API key raises a response error.
 
 ### fetchOAuthAuthenticationToken
 

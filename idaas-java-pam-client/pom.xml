@@ -5,13 +5,13 @@
     <parent>
         <groupId>com.cloud-idaas</groupId>
         <artifactId>idaas-java-pam-client-sdk</artifactId>
-        <version>0.0.3</version>
+        <version>0.0.5</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
     <artifactId>idaas-java-pam-client</artifactId>
     <packaging>jar</packaging>
-    <version>0.0.3-beta</version>
+    <version>0.0.5-beta</version>
 
     <name>idaas-java-pam-client</name>
     <description>Alibaba Cloud IDaaS PAM CLIENT SDK</description>
@@ -41,6 +41,18 @@
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>com.aliyun</groupId>
+            <artifactId>tea</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.aliyun</groupId>
+            <artifactId>tea-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.aliyun</groupId>
+            <artifactId>tea-openapi</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.aliyun</groupId>
             <artifactId>credentials-java</artifactId>
@@ -75,6 +87,22 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>com/cloud_idaas/pam/version.properties</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>com/cloud_idaas/pam/version.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
