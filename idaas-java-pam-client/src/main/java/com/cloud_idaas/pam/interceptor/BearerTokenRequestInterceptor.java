@@ -14,13 +14,14 @@ import java.util.Set;
 /**
  * A request interceptor that adds Bearer Token authentication to HTTP requests.
  * This class implements the {@link RequestInterceptor} interface to inject
- * the Authorization header into outgoing requests.
+ * the Authorization header into outgoing requests when explicitly registered by a caller.
  */
 public class BearerTokenRequestInterceptor implements RequestInterceptor {
 
     private final Set<String> ignoreMethods = new HashSet<>();
     {
         ignoreMethods.add("validate");
+        ignoreMethods.add("obtainJwtByDerivedShortToken");
     }
 
     /**
@@ -32,15 +33,12 @@ public class BearerTokenRequestInterceptor implements RequestInterceptor {
      * Constructs a new instance with the specified credential provider.
      *
      * @param credentialProvider the provider for retrieving Bearer Tokens,
-     *                           must not be null and must contain a valid token
-     * @throws IllegalArgumentException if the provider is null or its token is empty
+     *                           must not be null; a token is resolved when the operation requires authorization
+     * @throws IllegalArgumentException if the provider is null
      */
     public BearerTokenRequestInterceptor(IDaaSCredentialProvider credentialProvider) {
         if (credentialProvider == null) {
             throw new IllegalArgumentException("credentialProvider cannot be null.");
-        }
-        if (StringUtil.isEmpty(credentialProvider.getBearerToken())) {
-            throw new IllegalArgumentException("credentialProvider.getBearerToken() cannot be empty.");
         }
         this.credentialProvider = credentialProvider;
     }
@@ -75,7 +73,11 @@ public class BearerTokenRequestInterceptor implements RequestInterceptor {
         }
         // Add or update the Authorization header
         if (!request.headers.containsKey(HttpConstants.AUTHORIZATION_HEADER)) {
-            request.headers.put(HttpConstants.AUTHORIZATION_HEADER, HttpConstants.BEARER + HttpConstants.SPACE + this.credentialProvider.getBearerToken());
+            String token = this.credentialProvider.getBearerToken();
+            if (StringUtil.isEmpty(token)) {
+                throw new IllegalArgumentException("credentialProvider.getBearerToken() cannot be empty.");
+            }
+            request.headers.put(HttpConstants.AUTHORIZATION_HEADER, HttpConstants.BEARER + HttpConstants.SPACE + token);
         }
         return request;
     }

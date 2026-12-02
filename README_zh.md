@@ -14,6 +14,7 @@
 ## 环境要求
 
 - 安装 JDK 1.8 或以上版本
+- `idaas-java-core-sdk` 最低配套版本为 0.0.9-beta
 - 安装 Maven
 
 ## 安装
@@ -24,15 +25,32 @@
 <dependency>
     <groupId>com.cloud-idaas</groupId>
     <artifactId>idaas-java-pam-client</artifactId>
-    <version>0.0.3-beta</version>
+    <version>0.0.5-beta</version>
 </dependency>
 ```
 [最新版本](https://mvnrepository.com/artifact/com.cloud-idaas/idaas-java-pam-client)
 
 ## 快速开始
 
+查询阿里云、AWS 或腾讯云角色临时凭据时，可通过已初始化的 `IDaaSPamClient` 调用
+`pam.obtainCloudAccountRoleAccessCredential(roleExternalId, durationSeconds)`。
+会话时长单位为秒，传 `null` 使用服务端默认值。从返回对象的
+`getCloudAccountRoleAccessCredential()` 中读取对应云厂商的凭据字段。
+
 > **重要提示**：在使用 SDK 之前，需要先完成 idaas-java-core-sdk 的初始化配置。    
 > 具体参考：https://github.com/cloud-idaas/idaas-java-core-sdk/blob/main/README_zh.md
+
+### PAM 出站网络配置
+
+Core 的替换 HTTP 客户端和 `X509TrustManager` 用于获取 Bearer 令牌。PAM 调用 Developer API 时使用官方 Alibaba Cloud Tea 客户端。Core 配置了替换 HTTP 客户端、自定义信任管理器或测试 TLS 开关时，默认 PAM 构造函数会在获取凭据前报 `PamTransportConfigurationRequired`。此时使用 `withOpenApiConfig` 可以由 Core 按原配置获取 Bearer 令牌，由 PAM 按官方配置发送业务请求。使用 Core 默认传输时，PAM 构造函数在创建时继承 Core 已配置的连接、读取超时（毫秒）。需要独立超时、代理或官方 UA 后缀时可传入官方配置：
+
+```java
+com.aliyun.teaopenapi.models.Config options = new com.aliyun.teaopenapi.models.Config()
+        .setEndpoint("your-developer-api-host").setConnectTimeout(3000).setReadTimeout(8000);
+IDaaSPamClient pam = IDaaSPamClient.withOpenApiConfig(options, instanceId, credentialProvider);
+```
+
+PAM Developer API 仅支持 HTTPS。显式配置其他协议会在获取凭据前抛出配置异常。PAM HTTPS 使用 JVM 信任库并校验主机名。企业 CA 可在 JVM 启动时通过 `-Djavax.net.ssl.trustStore=/path/to/truststore` 配置。当前 Tea 1.4.3 在进程内复用连接时，连接池键没有 CA、客户端证书及密钥。因此 PAM 在上述入口拒绝实例级 `ca`、`cert` 和 `key`；使用不同信任域应分开 JVM 运行。
 
 ### 1. 配置文件
 
@@ -101,6 +119,8 @@ public class Sample {
 | **参数名** | **类型** | **是否一定返回** | **描述**                   |
 | --- | --- | --- |------------------|
 | apiKey | String | 是 | API Key 的内容。<br>*   注意包含有敏感信息。 |
+
+成功响应包含 OAuth 客户端凭据或显式为空的 apiKeyContent 时，getApiKey 返回 null。缺少凭据内容、内容结构无效或无法识别、API Key 为空白或类型错误时，SDK 抛出响应异常。
 
 ### fetchOAuthAuthenticationToken
 

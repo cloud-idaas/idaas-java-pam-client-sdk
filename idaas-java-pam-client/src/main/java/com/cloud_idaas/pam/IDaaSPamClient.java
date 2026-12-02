@@ -3,21 +3,34 @@ package com.cloud_idaas.pam;
 import com.aliyun.eiam_developerapi20220225.Client;
 import com.aliyun.eiam_developerapi20220225.models.*;
 import com.aliyun.tea.TeaException;
-import com.aliyun.tea.interceptor.RequestInterceptor;
 import com.aliyun.teaopenapi.models.Config;
+import com.aliyun.teaopenapi.models.GlobalParameters;
 import com.cloud_idaas.core.exception.ClientException;
 import com.cloud_idaas.core.exception.ConfigException;
 import com.cloud_idaas.core.exception.IDaaSUnexpectedException;
+import com.cloud_idaas.core.exception.HttpException;
+import com.aliyun.tea.TeaUnretryableException;
+import java.io.IOException;
 import com.cloud_idaas.core.factory.IDaaSCredentialProviderFactory;
+import com.cloud_idaas.core.factory.IDaaSCredentialProviderFactory.RequestContext;
+import com.cloud_idaas.core.config.UserAgentContext;
+import com.cloud_idaas.core.config.HttpConfiguration;
+import com.cloud_idaas.core.config.UserAgentConfig;
+import com.cloud_idaas.core.exception.CredentialException;
+import com.cloud_idaas.core.exception.CacheException;
+import com.cloud_idaas.core.domain.constants.ErrorCode;
+import com.cloud_idaas.core.exception.ServerException;
+import java.util.Collections;
 import com.cloud_idaas.core.provider.IDaaSCredentialProvider;
 import com.cloud_idaas.pam.domain.*;
-import com.cloud_idaas.pam.interceptor.BearerTokenRequestInterceptor;
 import com.cloud_idaas.pam.option.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class IDaaSPamClient {
 
@@ -31,47 +44,110 @@ public class IDaaSPamClient {
      */
     private final String idaasInstanceId;
 
-    private IDaaSCredentialProvider credentialProvider;
-
     private final transient Client client;
-
-    private final transient RequestInterceptor requestInterceptor;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(IDaaSPamClient.class);
 
     public IDaaSPamClient() {
-        this(IDaaSCredentialProviderFactory.getDeveloperApiEndpoint(),
-                IDaaSCredentialProviderFactory.getIDaasInstanceId(),
-                IDaaSCredentialProviderFactory.getIDaaSCredentialProvider(PamClientConstants.SCOPE));
+        this(null, null, null, null);
     }
 
     public IDaaSPamClient(String developerApiEndpoint, String idaasInstanceId, IDaaSCredentialProvider credentialProvider) {
-        this.developerApiEndpoint = getDeveloperApiEndpoint(developerApiEndpoint);
-        if (this.developerApiEndpoint == null) {
+        this(developerApiEndpoint, idaasInstanceId, credentialProvider, null);
+    }
+
+    /**
+     * Uses official Developer API HTTP settings independently of the Core token transport.
+     * Supply a host[:port] endpoint. For enterprise trust use a JVM trust store.
+     */
+    public static IDaaSPamClient withOpenApiConfig(Config transport, String instanceId, IDaaSCredentialProvider provider) {
+        if (transport == null || !hasText(transport.getEndpoint()) || transport.getEndpoint().contains("://")) {
+            throw new ConfigException("Set an official Developer API endpoint using host[:port]");
+        }
+        String protocol = transport.getProtocol();
+        if (protocol != null && !protocol.isEmpty() && !"https".equalsIgnoreCase(protocol)) {
+            throw new ConfigException("PAM Developer API requests require HTTPS");
+        }
+        String suffix = transport.getUserAgent();
+        if (suffix != null && !suffix.isEmpty()) {
+            UserAgentConfig.validateHeaderValue(suffix);
+        }
+        if (hasText(transport.getCa()) || hasText(transport.getKey()) || hasText(transport.getCert())) {
+            throw new ConfigException("The official HTTP pool shares TLS settings. Configure enterprise trust in the JVM trust store.");
+        }
+        return new IDaaSPamClient(transport.getEndpoint(), instanceId, provider, transport);
+    }
+
+    private static GlobalParameters snapshotGlobalParameters(GlobalParameters parameters) {
+        if (parameters == null) return null;
+        GlobalParameters snapshot = new GlobalParameters();
+        if (parameters.getHeaders() != null) {
+            Map<String, String> headers = new HashMap<>(parameters.getHeaders());
+            for (String name : headers.keySet()) {
+                if ("authorization".equalsIgnoreCase(name) || "user-agent".equalsIgnoreCase(name)) {
+                    throw new ConfigException("Configure PAM credentials with the provider and User-Agent with the SDK options");
+                }
+            }
+            snapshot.setHeaders(headers);
+        }
+        if (parameters.getQueries() != null) snapshot.setQueries(new HashMap<>(parameters.getQueries()));
+        return snapshot;
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
+    private IDaaSPamClient(String developerApiEndpoint, String idaasInstanceId, IDaaSCredentialProvider credentialProvider, Config transport) {
+        GlobalParameters parameters = snapshotGlobalParameters(transport == null ? null : transport.getGlobalParameters());
+        RequestContext context = captureContext(credentialProvider == null, developerApiEndpoint == null || idaasInstanceId == null);
+        this.developerApiEndpoint = getDeveloperApiEndpoint(developerApiEndpoint != null ? developerApiEndpoint : context.getDeveloperApiEndpoint());
+        if (!hasText(this.developerApiEndpoint)) {
             throw new ConfigException("DeveloperApiEndpoint can not be empty");
         }
-        this.idaasInstanceId = idaasInstanceId != null ? idaasInstanceId : IDaaSCredentialProviderFactory.getIDaasInstanceId();
-        if (this.idaasInstanceId == null) {
+        this.idaasInstanceId = idaasInstanceId != null ? idaasInstanceId : context.getIdaasInstanceId();
+        if (!hasText(this.idaasInstanceId)) {
             throw new ConfigException("IDaasInstanceId can not be empty");
         }
-        this.credentialProvider = credentialProvider != null ? credentialProvider : IDaaSCredentialProviderFactory.getIDaaSCredentialProvider(
-                PamClientConstants.SCOPE);
-        if (this.credentialProvider == null) {
+        HttpConfiguration core = context == null ? new HttpConfiguration() : context.getHttpConfiguration();
+        if (transport == null) {
+            if (core.getHttpClient() != null || core.getTrustManager() != null || core.getUnsafeIgnoreSSLCert()) {
+                throw new ConfigException("PamTransportConfigurationRequired",
+                        "Core HTTP or TLS settings cannot be applied to Developer API requests. Use IDaaSPamClient.withOpenApiConfig.");
+            }
+            transport = new Config().setEndpoint(this.developerApiEndpoint);
+            if (context != null) {
+                transport.setConnectTimeout(core.getConnectTimeout()).setReadTimeout(core.getReadTimeout());
+            }
+        }
+        IDaaSCredentialProvider provider = credentialProvider != null ? credentialProvider :
+                UserAgentContext.withComponents(Collections.singletonList(PamDeveloperApi.COMPONENT), context::getCredentialProvider);
+        if (provider == null) {
             throw new ConfigException("CredentialProvider can not be empty");
         }
         try {
-            this.client = new Client(new Config()
-                    .setEndpoint(this.developerApiEndpoint));
-            this.requestInterceptor = new BearerTokenRequestInterceptor(this.credentialProvider);
-            this.client.addRequestInterceptor(this.requestInterceptor);
+            this.client = new PamDeveloperApi(transport, parameters, provider, core);
         } catch (Exception e) {
-            LOGGER.error("Error occurred while creating IDaaSPamClient: {}", e.getMessage());
-            throw new ConfigException(e.getMessage());
+            // The official SDK may include caller credentials and endpoints in its exception.
+            throw new ConfigException("Unable to initialize the PAM Developer API client. Check the official SDK configuration.");
+        }
+    }
+
+    private static RequestContext captureContext(boolean needsProvider, boolean needsIdentity) {
+        if (needsProvider) {
+            return UserAgentContext.withComponents(Collections.singletonList(PamDeveloperApi.COMPONENT),
+                    () -> IDaaSCredentialProviderFactory.captureRequestContextWithProvider(PamClientConstants.SCOPE));
+        }
+        try {
+            return IDaaSCredentialProviderFactory.captureRequestContext();
+        } catch (ConfigException e) {
+            if (!needsIdentity && ErrorCode.IDAAS_CREDENTIAL_PROVIDER_FACTORY_NOT_INIT.getCode().equals(e.getErrorCode())) return null;
+            throw e;
         }
     }
 
     private String getDeveloperApiEndpoint(String developerApiEndpoint) {
-        String realEndpoint = (developerApiEndpoint != null ? developerApiEndpoint : IDaaSCredentialProviderFactory.getDeveloperApiEndpoint());
+        String realEndpoint = developerApiEndpoint;
 
         if (realEndpoint == null || realEndpoint.trim().isEmpty()) {
             return realEndpoint;
@@ -98,7 +174,11 @@ public class IDaaSPamClient {
                     ObtainCredentialResponseBody.ObtainCredentialResponseBodyCredentialContentApiKeyContent apiKeyContent
                             = credentialContent.getApiKeyContent();
                     if (apiKeyContent != null) {
-                        return apiKeyContent.getApiKey();
+                        String apiKey = apiKeyContent.getApiKey();
+                        if (apiKey == null || apiKey.trim().isEmpty()) {
+                            throw new IDaaSUnexpectedException("Invalid API key response");
+                        }
+                        return apiKey;
                     } else {
                         LOGGER.info("The credential retrieval operation using the CredentialIdentifier was successful; however, "
                                 + "the ApiContent field returned null, suggesting that an incorrect API method may have been invoked.");
@@ -112,8 +192,30 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while obtaining credential: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            LOGGER.error("Error occurred while obtaining credential");
+            throw requestFailure(e);
+        }
+    }
+
+    /** Calls the Developer API directly using the PAM Bearer credential. Duration is optional, in seconds. */
+    public ObtainCloudAccountRoleAccessCredentialResponseBody obtainCloudAccountRoleAccessCredential(String roleExternalId, Integer durationSeconds) {
+        if (roleExternalId == null || roleExternalId.trim().isEmpty()) throw new IllegalArgumentException("cloudAccountRoleExternalId is required");
+        if (durationSeconds != null && durationSeconds <= 0) throw new IllegalArgumentException("durationSeconds must be positive");
+        ObtainCloudAccountRoleAccessCredentialRequest request = new ObtainCloudAccountRoleAccessCredentialRequest()
+                .setCloudAccountRoleExternalId(roleExternalId).setDurationSeconds(durationSeconds);
+        try {
+            ObtainCloudAccountRoleAccessCredentialResponse response = client.obtainCloudAccountRoleAccessCredential(idaasInstanceId, request);
+            ObtainCloudAccountRoleAccessCredentialResponseBody body = response.getBody();
+            if (response.getStatusCode() != 200 || body == null || body.getCloudAccountRoleAccessCredential() == null) {
+                throw new IDaaSUnexpectedException("Invalid cloud role credential response");
+            }
+            return body;
+        } catch (TeaException e) {
+            throw handleTeaException(e);
+        } catch (IDaaSUnexpectedException e) {
+            throw e;
+        } catch (Exception e) {
+            throw requestFailure(e);
         }
     }
 
@@ -143,8 +245,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while obtaining credential: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -192,8 +293,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while generating JWT authentication token: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -215,8 +315,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while obtaining JWT authentication token: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -238,8 +337,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while obtaining JWT authentication token by derived short token: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -284,8 +382,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while listing authentication tokens: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -313,8 +410,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while validating authentication token: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -341,8 +437,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while reinstating authentication token: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -361,8 +456,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while reinstating authentication token by consumer: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -389,8 +483,7 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while revoking authentication token: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
@@ -409,25 +502,51 @@ public class IDaaSPamClient {
         } catch (IDaaSUnexpectedException e) {
             throw e;
         } catch (Exception e){
-            LOGGER.error("Error occurred while revoking authentication token by consumer: {}", e.getMessage());
-            throw new IDaaSUnexpectedException(e.getMessage(), e);
+            throw requestFailure(e);
         }
     }
 
+    private RuntimeException requestFailure(Exception failure) {
+        // A bearer provider may fail before the Developer API request is sent. Preserve its category and metadata.
+        boolean cacheFailure = failure instanceof CacheException;
+        boolean transportFailure = false;
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 32; depth++, cause = cause.getCause()) {
+            if ((cause == failure || cacheFailure) && (cause instanceof CredentialException || cause instanceof ClientException || cause instanceof ServerException)) {
+                return (RuntimeException) cause;
+            }
+            // Return fixed diagnostic labels only: exception text may contain tokens or endpoint details.
+            if (cause instanceof java.net.SocketTimeoutException) return new HttpException("PAM transport timed out");
+            if (cause instanceof java.net.UnknownHostException) return new HttpException("PAM DNS resolution failed");
+            if (cause instanceof javax.net.ssl.SSLException) return new HttpException("PAM TLS request failed");
+            if (cause instanceof java.net.ConnectException) return new HttpException("PAM connection failed");
+            if (cause instanceof IOException || cause instanceof TeaUnretryableException || cause instanceof HttpException) {
+                transportFailure = true;
+            }
+        }
+        if (transportFailure) return new HttpException("PAM transport request failed");
+        if (cacheFailure) return new CacheException(((CacheException) failure).getErrorCode(), "PAM bearer credential cache failed");
+        return new IDaaSUnexpectedException("PAM service request failed");
+    }
+
     private RuntimeException handleTeaException(TeaException e) {
-        int statusCode = e.getStatusCode();
+        Integer status = e.getStatusCode();
+        int statusCode = status == null ? 0 : status;
+        Map<String, Object> data = e.getData();
+        Object rawCode = data == null ? null : data.get("error");
+        Object rawRequestId = data == null ? null : data.get("request_id");
+        String code = rawCode instanceof String ? (String) rawCode : e.getCode();
+        String description = "PAM service request failed";
+        String requestId = rawRequestId instanceof String ? (String) rawRequestId : null;
         if (statusCode >= 400 && statusCode < 500){
-            String code = e.getCode();
-            String message = e.getMessage();
             LOGGER.error("Client Error: {}", code);
-            LOGGER.error("Client Error Message: {}", message);
-            return new ClientException(code, message, e);
+            return new ClientException(statusCode, code, description, requestId);
         } else if (statusCode >= 500) {
-            LOGGER.error("Server Error Message: {}", e.getMessage());
-            return e;
+            LOGGER.error("PAM server request failed");
+            return new com.cloud_idaas.core.exception.ServerException(statusCode, code, description, requestId);
         } else {
-            LOGGER.error("Error occurred while obtaining credential: {}", e.getMessage());
-            return e;
+            LOGGER.error("PAM transport request failed");
+            return requestFailure(e);
         }
     }
 

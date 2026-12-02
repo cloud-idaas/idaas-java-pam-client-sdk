@@ -46,9 +46,22 @@ public class BearerTokenRequestInterceptorTest {
      * Test constructor with empty bearer token.
      */
     @Test
-    void testConstructorWithEmptyBearerToken() {
+    void testEmptyBearerTokenRejectedWhenAuthorizationIsRequired() {
         when(mockCredentialProvider.getBearerToken()).thenReturn("");
-        assertThrows(IllegalArgumentException.class, () -> new BearerTokenRequestInterceptor(mockCredentialProvider));
+        BearerTokenRequestInterceptor interceptor = new BearerTokenRequestInterceptor(mockCredentialProvider);
+        verify(mockCredentialProvider, never()).getBearerToken();
+        mockRequest.pathname = "/api/someMethod";
+        assertThrows(IllegalArgumentException.class, () -> interceptor.modifyRequest(mockContext, AttributeMap.empty()));
+    }
+
+    @Test
+    void testUnauthenticatedMethodsDoNotReadProvider() {
+        BearerTokenRequestInterceptor interceptor = new BearerTokenRequestInterceptor(mockCredentialProvider);
+        for (String action : new String[]{"validate", "obtainJwtByDerivedShortToken"}) {
+            mockRequest.pathname = "/api/" + action;
+            interceptor.modifyRequest(mockContext, AttributeMap.empty());
+        }
+        verify(mockCredentialProvider, never()).getBearerToken();
     }
 
     /**
