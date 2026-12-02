@@ -10,10 +10,7 @@ public class RevokeAuthenticationTokenOptions implements Serializable {
 
     private static final long serialVersionUID = 2428615710709901395L;
 
-    private String tokenTypeHint;
-
-    public RevokeAuthenticationTokenOptions() {
-    }
+    private final String tokenTypeHint;
 
     private RevokeAuthenticationTokenOptions(Builder builder) {
         this.tokenTypeHint = builder.tokenTypeHint;
@@ -26,15 +23,6 @@ public class RevokeAuthenticationTokenOptions implements Serializable {
      */
     public String getTokenTypeHint() {
         return tokenTypeHint;
-    }
-
-    /**
-     * Sets the token type hint.
-     *
-     * @param tokenTypeHint the token type hint
-     */
-    public void setTokenTypeHint(String tokenTypeHint) {
-        this.tokenTypeHint = tokenTypeHint;
     }
 
     /**
